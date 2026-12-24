@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 import requests
 from bs4 import BeautifulSoup
@@ -13,6 +14,9 @@ PRODUCT_URL = (
 
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+
+CHECKS_PER_RUN = 5          # 5 checks x 3 minutes = covers a 15-minute window
+WAIT_SECONDS = 180          # 3 minutes between checks
 
 HEADERS = {
     "User-Agent": (
@@ -37,8 +41,8 @@ def send_telegram_alert(message: str) -> None:
     resp.raise_for_status()
 
 
-def check_availability() -> tuple[bool, str]:
-    resp = requests.get(PRODUCT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
+def check_availability(session: requests.Session) -> tuple[bool, str]:
+    resp = session.get(PRODUCT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
 
     if resp.status_code != 200:
         return False, f"HTTP {resp.status_code} (possible temporary block)"
@@ -79,21 +83,29 @@ def check_availability() -> tuple[bool, str]:
 
 
 def main() -> None:
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    try:
-        available, status = check_availability()
-        print(f"[{now}] Status: {status}")
+    session = requests.Session()
 
-        if available:
-            alert = (
-                "IN STOCK: Casio MRW-200H-1EVDF Youth Analog Watch is available on Flipkart!\n\n"
-                f"Buy here: {PRODUCT_URL}"
-            )
-            send_telegram_alert(alert)
-            print(f"[{now}] Telegram alert sent.")
-    except requests.RequestException as exc:
-        print(f"[{now}] Network error: {exc}", file=sys.stderr)
-        sys.exit(1)
+    for attempt in range(1, CHECKS_PER_RUN + 1):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        try:
+            available, status = check_availability(session)
+            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Status: {status}", flush=True)
+
+            if available:
+                alert = (
+                    "IN STOCK: Casio MRW-200H-1EVDF Youth Analog Watch is available on Flipkart!\n\n"
+                    f"Buy here: {PRODUCT_URL}"
+                )
+                send_telegram_alert(alert)
+                print(f"[{now}] Telegram alert sent. Stopping this run.", flush=True)
+                return
+
+        except requests.RequestException as exc:
+            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Network error: {exc}", file=sys.stderr, flush=True)
+
+        # Wait 3 minutes before the next check (skip sleeping after the final check)
+        if attempt < CHECKS_PER_RUN:
+            time.sleep(WAIT_SECONDS)
 
 
 if __name__ == "__main__":
