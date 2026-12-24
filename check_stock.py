@@ -5,11 +5,11 @@ import time
 from datetime import datetime, timezone
 import requests
 from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi_requests
 
 PRODUCT_URL = (
-    "https://dl.flipkart.com/dl/casio-mrw-200h-1evdf-youth-analog-watch-men/"
+    "https://www.flipkart.com/casio-mrw-200h-1evdf-youth-analog-watch-men/"
     "p/itmf3zhctrhszrfw?pid=WATDB6KCH4WKUK9G&lid=LSTWATDB6KCH4WKUK9GWEBPVI"
-    "&_refId=&_appId=CL"
 )
 
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -19,12 +19,7 @@ CHECKS_PER_RUN = 5          # 5 checks x 3 minutes = covers a 15-minute window
 WAIT_SECONDS = 180          # 3 minutes between checks
 
 HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7",
     "Referer": "https://www.flipkart.com/",
 }
@@ -41,7 +36,7 @@ def send_telegram_alert(message: str) -> None:
     resp.raise_for_status()
 
 
-def check_availability(session: requests.Session) -> tuple[bool, str]:
+def check_availability(session: cffi_requests.Session) -> tuple[bool, str]:
     resp = session.get(PRODUCT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
 
     if resp.status_code != 200:
@@ -83,7 +78,7 @@ def check_availability(session: requests.Session) -> tuple[bool, str]:
 
 
 def main() -> None:
-    session = requests.Session()
+    session = cffi_requests.Session(impersonate="chrome")
 
     for attempt in range(1, CHECKS_PER_RUN + 1):
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -100,10 +95,9 @@ def main() -> None:
                 print(f"[{now}] Telegram alert sent. Stopping this run.", flush=True)
                 return
 
-        except requests.RequestException as exc:
-            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Network error: {exc}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Error: {exc}", file=sys.stderr, flush=True)
 
-        # Wait 3 minutes before the next check (skip sleeping after the final check)
         if attempt < CHECKS_PER_RUN:
             time.sleep(WAIT_SECONDS)
 
