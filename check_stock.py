@@ -20,8 +20,9 @@ PRODUCTS = [
     },
 ]
 
-TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
 
 CHECKS_PER_RUN = 3          # 3 checks x ~5 minutes = covers a 15-minute window
 WAIT_SECONDS = 280          # ~4.5 to 5 minutes between checks
@@ -36,6 +37,8 @@ HEADERS = {
 
 
 def send_telegram_alert(message: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
     api_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
@@ -46,11 +49,28 @@ def send_telegram_alert(message: str) -> None:
     resp.raise_for_status()
 
 
+def send_ntfy_alert(name: str, url: str) -> None:
+    if not NTFY_TOPIC:
+        return
+    resp = requests.post(
+        f"https://ntfy.sh/{NTFY_TOPIC}",
+        data=f"{name} is back in stock on Flipkart!".encode("utf-8"),
+        headers={
+            "Title": f"IN STOCK: {name}",
+            "Priority": "urgent",
+            "Tags": "rotating_light,watch",
+            "Click": url,
+            "Actions": f"view, Buy Now, {url}",
+        },
+        timeout=15,
+    )
+    resp.raise_for_status()
+
+
 def create_session() -> cffi_requests.Session:
     profile = random.choice(BROWSER_PROFILES)
     session = cffi_requests.Session(impersonate=profile)
     try:
-        # Warm up session cookies on homepage
         session.get("https://www.flipkart.com/", headers=HEADERS, timeout=15)
         time.sleep(random.uniform(2, 5))
     except Exception:
@@ -123,14 +143,23 @@ def main() -> None:
 
                 if available:
                     alert = f"IN STOCK: {name} is available!\n\nBuy here: {url}"
-                    send_telegram_alert(alert)
+                    try:
+                        send_telegram_alert(alert)
+                        print(f"[{now}] Telegram alert sent for {name}.", flush=True)
+                    except Exception as exc:
+                        print(f"[{now}] Telegram error: {exc}", file=sys.stderr, flush=True)
+
+                    try:
+                        send_ntfy_alert(name, url)
+                        print(f"[{now}] ntfy alert sent for {name}.", flush=True)
+                    except Exception as exc:
+                        print(f"[{now}] ntfy error: {exc}", file=sys.stderr, flush=True)
+
                     alerted_urls.add(url)
-                    print(f"[{now}] Telegram alert sent for {name}.", flush=True)
 
             except Exception as exc:
                 print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} | {name} - Error: {exc}", file=sys.stderr, flush=True)
 
-            # Longer random pause between products
             time.sleep(random.uniform(10, 20))
 
         if len(alerted_urls) == len(PRODUCTS):
@@ -139,7 +168,6 @@ def main() -> None:
 
         if attempt < CHECKS_PER_RUN:
             if hit_rate_limit:
-                # Refresh browser profile/cookies before next attempt
                 session = create_session()
             time.sleep(WAIT_SECONDS + random.randint(0, 20))
 
