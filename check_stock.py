@@ -7,10 +7,17 @@ import requests
 from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
-PRODUCT_URL = (
-    "https://www.flipkart.com/casio-mrw-200h-1evdf-youth-analog-watch-men/"
-    "p/itmf3zhctrhszrfw?pid=WATDB6KCH4WKUK9G&lid=LSTWATDB6KCH4WKUK9GWEBPVI"
-)
+# --- TRACKED PRODUCTS ---
+PRODUCTS = [
+    {
+        "name": "Casio MRW-200H-1EVDF Watch",
+        "url": "https://www.flipkart.com/casio-mrw-200h-1evdf-youth-analog-watch-men/p/itmf3zhctrhszrfw?pid=WATDB6KCH4WKUK9G&lid=LSTWATDB6KCH4WKUK9GWEBPVI",
+    },
+    {
+        "name": "Casio AE-1200WHD-1AVDF Watch",
+        "url": "https://www.flipkart.com/casio-ae-1200whd-1avdf-youth-digital-watch-men/p/itm170b0615f9472?pid=WATDJ5YXHRHZJFRY&lid=LSTWATDJ5YXHRHZJFRYJM76GD",
+    },
+]
 
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -36,8 +43,8 @@ def send_telegram_alert(message: str) -> None:
     resp.raise_for_status()
 
 
-def check_availability(session: cffi_requests.Session) -> tuple[bool, str]:
-    resp = session.get(PRODUCT_URL, headers=HEADERS, timeout=20, allow_redirects=True)
+def check_availability(session: cffi_requests.Session, url: str) -> tuple[bool, str]:
+    resp = session.get(url, headers=HEADERS, timeout=20, allow_redirects=True)
 
     if resp.status_code != 200:
         return False, f"HTTP {resp.status_code} (possible temporary block)"
@@ -79,24 +86,36 @@ def check_availability(session: cffi_requests.Session) -> tuple[bool, str]:
 
 def main() -> None:
     session = cffi_requests.Session(impersonate="chrome")
+    alerted_urls = set()
 
     for attempt in range(1, CHECKS_PER_RUN + 1):
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        try:
-            available, status = check_availability(session)
-            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Status: {status}", flush=True)
 
-            if available:
-                alert = (
-                    "IN STOCK: Casio MRW-200H-1EVDF Youth Analog Watch is available on Flipkart!\n\n"
-                    f"Buy here: {PRODUCT_URL}"
-                )
-                send_telegram_alert(alert)
-                print(f"[{now}] Telegram alert sent. Stopping this run.", flush=True)
-                return
+        for product in PRODUCTS:
+            name = product["name"]
+            url = product["url"]
 
-        except Exception as exc:
-            print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} - Error: {exc}", file=sys.stderr, flush=True)
+            if url in alerted_urls:
+                continue
+
+            try:
+                available, status = check_availability(session, url)
+                print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} | {name} - Status: {status}", flush=True)
+
+                if available:
+                    alert = f"IN STOCK: {name} is available!\n\nBuy here: {url}"
+                    send_telegram_alert(alert)
+                    alerted_urls.add(url)
+                    print(f"[{now}] Telegram alert sent for {name}.", flush=True)
+
+            except Exception as exc:
+                print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} | {name} - Error: {exc}", file=sys.stderr, flush=True)
+
+            time.sleep(3)
+
+        if len(alerted_urls) == len(PRODUCTS):
+            print("All tracked products alerted. Stopping this run.", flush=True)
+            return
 
         if attempt < CHECKS_PER_RUN:
             time.sleep(WAIT_SECONDS)
