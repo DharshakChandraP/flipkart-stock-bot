@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import sys
 import time
 from datetime import datetime, timezone
@@ -22,8 +23,10 @@ PRODUCTS = [
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-CHECKS_PER_RUN = 5          # 5 checks x 3 minutes = covers a 15-minute window
-WAIT_SECONDS = 180          # 3 minutes between checks
+CHECKS_PER_RUN = 3          # 3 checks x ~5 minutes = covers a 15-minute window
+WAIT_SECONDS = 280          # ~4.5 to 5 minutes between checks
+
+BROWSER_PROFILES = ["chrome124", "chrome120", "chrome116", "safari15_5"]
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -41,6 +44,18 @@ def send_telegram_alert(message: str) -> None:
     }
     resp = requests.post(api_url, json=payload, timeout=15)
     resp.raise_for_status()
+
+
+def create_session() -> cffi_requests.Session:
+    profile = random.choice(BROWSER_PROFILES)
+    session = cffi_requests.Session(impersonate=profile)
+    try:
+        # Warm up session cookies on homepage
+        session.get("https://www.flipkart.com/", headers=HEADERS, timeout=15)
+        time.sleep(random.uniform(2, 5))
+    except Exception:
+        pass
+    return session
 
 
 def check_availability(session: cffi_requests.Session, url: str) -> tuple[bool, str]:
@@ -85,11 +100,11 @@ def check_availability(session: cffi_requests.Session, url: str) -> tuple[bool, 
 
 
 def main() -> None:
-    session = cffi_requests.Session(impersonate="chrome")
+    session = create_session()
     alerted_urls = set()
 
     for attempt in range(1, CHECKS_PER_RUN + 1):
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        hit_rate_limit = False
 
         for product in PRODUCTS:
             name = product["name"]
@@ -98,9 +113,13 @@ def main() -> None:
             if url in alerted_urls:
                 continue
 
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             try:
                 available, status = check_availability(session, url)
                 print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} | {name} - Status: {status}", flush=True)
+
+                if "HTTP 429" in status or "HTTP 529" in status:
+                    hit_rate_limit = True
 
                 if available:
                     alert = f"IN STOCK: {name} is available!\n\nBuy here: {url}"
@@ -111,14 +130,18 @@ def main() -> None:
             except Exception as exc:
                 print(f"[{now}] Check {attempt}/{CHECKS_PER_RUN} | {name} - Error: {exc}", file=sys.stderr, flush=True)
 
-            time.sleep(3)
+            # Longer random pause between products
+            time.sleep(random.uniform(10, 20))
 
         if len(alerted_urls) == len(PRODUCTS):
             print("All tracked products alerted. Stopping this run.", flush=True)
             return
 
         if attempt < CHECKS_PER_RUN:
-            time.sleep(WAIT_SECONDS)
+            if hit_rate_limit:
+                # Refresh browser profile/cookies before next attempt
+                session = create_session()
+            time.sleep(WAIT_SECONDS + random.randint(0, 20))
 
 
 if __name__ == "__main__":
